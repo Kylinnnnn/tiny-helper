@@ -1,6 +1,8 @@
 # Tiny-Helper
 
-Tiny-Helper 是一个面向中文场景的最小可演进项目，覆盖以下完整链路：
+**本文由AI生成，旨在记录项目结构，指导本人远端训练微调模型流程**
+
+Tiny-Helper 是一个个人基于Minimind2语言模型增量训练微调以达到调用本地TTS服务的项目，覆盖以下完整链路：
 
 - 数据集清洗与统一（多源数据流式处理）
 - 模型训练（有 torch 的神经网络训练 + 无 torch 的 fallback 可训练检索模型）
@@ -24,7 +26,7 @@ Tiny-Helper 是一个面向中文场景的最小可演进项目，覆盖以下�
 
 ```text
 tiny-helper/
-  dataset/
+  dataset/    #未上传仓库
     raw/
       migration_manifest.json
     processed/
@@ -41,8 +43,8 @@ tiny-helper/
     train_tiny_helper.py
     infer_and_tts.py
     smoke_test.py
-  checkpoints/
-  logs/
+  checkpoints/   #未上传仓库
+  logs/    #未上传仓库
   Dockerfile
   requirements.txt
   run_docker_win.bat
