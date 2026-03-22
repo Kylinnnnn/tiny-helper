@@ -10,7 +10,13 @@ except ModuleNotFoundError:
     TORCH_AVAILABLE = False
 
 if TORCH_AVAILABLE:
-    from tiny_char_lm import TinyCharLM, Vocab, generate_text
+    from tiny_char_lm import (
+        TinyCharLM,
+        Vocab,
+        generate_text,
+        apply_lora_to_linear_layers,
+        load_lora_state_dict,
+    )
 
 
 def char_overlap_score(a: str, b: str) -> float:
@@ -118,7 +124,12 @@ def maybe_speak(result):
         print(f"TTS skipped: {e}")
 
 
-def infer_with_checkpoint(checkpoint: Path, user_text: str, verbose: bool = False):
+def infer_with_checkpoint(
+    checkpoint: Path,
+    user_text: str,
+    verbose: bool = False,
+    lora_adapter: Path = None,
+):
     if not TORCH_AVAILABLE:
         return rule_based_tts(user_text)
     if verbose:
@@ -136,6 +147,23 @@ def infer_with_checkpoint(checkpoint: Path, user_text: str, verbose: bool = Fals
         dropout=0.1,
     ).to(device)
     model.load_state_dict(payload["model_state"])
+
+    if lora_adapter is not None and lora_adapter.exists():
+        if verbose:
+            print(f"[infer] load lora adapter from {lora_adapter}")
+        adapter = torch.load(lora_adapter, map_location=device)
+        if adapter.get("format") != "lora-adapter-v1":
+            raise RuntimeError("invalid LoRA adapter format")
+        cfg = adapter.get("lora_config", {})
+        apply_lora_to_linear_layers(
+            model,
+            rank=int(cfg.get("rank", 8)),
+            alpha=float(cfg.get("alpha", 16.0)),
+            dropout=float(cfg.get("dropout", 0.0)),
+            target_modules=cfg.get("target_modules", ["head"]),
+        )
+        load_lora_state_dict(model, adapter["lora_state"])
+
     if verbose:
         print("[infer] model loaded, start generation")
 
@@ -166,14 +194,33 @@ def main():
     parser.add_argument(
         "--checkpoint", type=Path, default=Path("checkpoints/checkpoint-latest.pt")
     )
+    parser.add_argument("--lora-adapter", type=Path, default=None)
     parser.add_argument("--speak", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
-    if args.checkpoint.exists() and TORCH_AVAILABLE:
+    if TORCH_AVAILABLE and (args.checkpoint.exists() or args.lora_adapter is not None):
+        checkpoint = args.checkpoint
+        if (not checkpoint.exists()) and args.lora_adapter is not None:
+            adapter_payload = torch.load(args.lora_adapter, map_location="cpu")
+            base_checkpoint = adapter_payload.get("base_checkpoint")
+            if base_checkpoint is None:
+                raise RuntimeError("LoRA adapter does not include base checkpoint")
+            checkpoint = Path(base_checkpoint)
+            if args.verbose:
+                print(f"[infer] use base checkpoint from adapter: {checkpoint}")
+
+        if not checkpoint.exists():
+            raise RuntimeError(f"Checkpoint not found: {checkpoint}")
+
         if args.verbose:
             print("[stage] torch checkpoint infer")
-        result = infer_with_checkpoint(args.checkpoint, args.text, verbose=args.verbose)
+        result = infer_with_checkpoint(
+            checkpoint,
+            args.text,
+            verbose=args.verbose,
+            lora_adapter=args.lora_adapter,
+        )
     else:
         fallback_ckpt = Path("checkpoints/checkpoint-latest.json")
         fallback_index = Path("checkpoints/retrieval_index.json")

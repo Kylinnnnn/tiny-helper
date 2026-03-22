@@ -19,7 +19,14 @@ except ModuleNotFoundError:
 
 
 if TORCH_AVAILABLE:
-    from tiny_char_lm import TinyCharLM, Vocab, PAD
+    from tiny_char_lm import (
+        TinyCharLM,
+        Vocab,
+        PAD,
+        apply_lora_to_linear_layers,
+        extract_lora_state_dict,
+        load_lora_state_dict,
+    )
 else:
     PAD = "<pad>"
 
@@ -120,6 +127,44 @@ def save_checkpoint(path: Path, model, optimizer, epoch, step, vocab, args):
     torch.save(payload, path)
 
 
+def build_model(vocab_size: int, emb_dim: int, hidden_dim: int):
+    return TinyCharLM(
+        vocab_size=vocab_size,
+        emb_dim=emb_dim,
+        hidden_dim=hidden_dim,
+        num_layers=1,
+        dropout=0.1,
+    )
+
+
+def parse_target_modules(raw: str):
+    if not raw:
+        return ["head"]
+    return [x.strip() for x in raw.split(",") if x.strip()]
+
+
+def save_lora_adapter(
+    path: Path, model, optimizer, epoch, step, args, base_checkpoint: Path
+):
+    payload = {
+        "format": "lora-adapter-v1",
+        "epoch": epoch,
+        "step": step,
+        "base_checkpoint": str(base_checkpoint),
+        "lora_config": {
+            "rank": args.lora_r,
+            "alpha": args.lora_alpha,
+            "dropout": args.lora_dropout,
+            "target_modules": parse_target_modules(args.lora_target_modules),
+        },
+        "lora_state": extract_lora_state_dict(model),
+        "data": str(args.data),
+        "optimizer_state": optimizer.state_dict(),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(payload, path)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Train tiny-helper toy LM with logging and checkpoints."
@@ -135,7 +180,14 @@ def main():
     parser.add_argument("--save-every-steps", type=int, default=200)
     parser.add_argument("--val-ratio", type=float, default=0.1)
     parser.add_argument("--resume", type=Path, default=None)
+    parser.add_argument("--base-checkpoint", type=Path, default=None)
     parser.add_argument("--log-every-steps", type=int, default=20)
+    parser.add_argument("--use-lora", action="store_true")
+    parser.add_argument("--lora-base-checkpoint", type=Path, default=None)
+    parser.add_argument("--lora-r", type=int, default=8)
+    parser.add_argument("--lora-alpha", type=float, default=16.0)
+    parser.add_argument("--lora-dropout", type=float, default=0.05)
+    parser.add_argument("--lora-target-modules", type=str, default="head")
     parser.add_argument(
         "--log-csv", type=Path, default=DEFAULT_LOG_DIR / "train_log.csv"
     )
@@ -155,7 +207,85 @@ def main():
         print("[stage] fallback training done")
         return
 
-    vocab = Vocab.build([f"用户: {r['input']}\\n助手: {r['output']}" for r in rows])
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = None
+    vocab = None
+    start_epoch = 1
+    global_step = 0
+    lora_base_checkpoint = None
+
+    if args.use_lora:
+        if args.lora_base_checkpoint is None:
+            raise RuntimeError("LoRA mode requires --lora-base-checkpoint")
+        if not args.lora_base_checkpoint.exists():
+            raise RuntimeError(
+                f"LoRA base checkpoint not found: {args.lora_base_checkpoint}"
+            )
+
+        base_payload = torch.load(args.lora_base_checkpoint, map_location=device)
+        base_args = base_payload.get("args", {})
+        vocab = Vocab.from_dict(base_payload["vocab"])
+        model = build_model(
+            vocab_size=len(vocab.stoi),
+            emb_dim=int(base_args.get("emb_dim", args.emb_dim)),
+            hidden_dim=int(base_args.get("hidden_dim", args.hidden_dim)),
+        ).to(device)
+        model.load_state_dict(base_payload["model_state"])
+        target_modules = parse_target_modules(args.lora_target_modules)
+        replaced = apply_lora_to_linear_layers(
+            model,
+            rank=args.lora_r,
+            alpha=args.lora_alpha,
+            dropout=args.lora_dropout,
+            target_modules=target_modules,
+        )
+        if replaced <= 0:
+            raise RuntimeError(
+                f"No linear layers matched target modules: {target_modules}"
+            )
+
+        for p in model.parameters():
+            p.requires_grad = False
+        for name, p in model.named_parameters():
+            if "lora_A" in name or "lora_B" in name:
+                p.requires_grad = True
+
+        lora_base_checkpoint = args.lora_base_checkpoint
+
+        if args.resume is not None and args.resume.exists():
+            adapter_payload = torch.load(args.resume, map_location=device)
+            if adapter_payload.get("format") != "lora-adapter-v1":
+                raise RuntimeError("--resume is not a LoRA adapter checkpoint")
+            load_lora_state_dict(model, adapter_payload["lora_state"])
+            start_epoch = int(adapter_payload.get("epoch", 0)) + 1
+            global_step = int(adapter_payload.get("step", 0))
+            if args.lora_base_checkpoint is None:
+                lora_base_checkpoint = Path(adapter_payload["base_checkpoint"])
+    else:
+        if args.base_checkpoint is not None and args.base_checkpoint.exists():
+            base_payload = torch.load(args.base_checkpoint, map_location=device)
+            base_args = base_payload.get("args", {})
+            vocab = Vocab.from_dict(base_payload["vocab"])
+            model = build_model(
+                vocab_size=len(vocab.stoi),
+                emb_dim=int(base_args.get("emb_dim", args.emb_dim)),
+                hidden_dim=int(base_args.get("hidden_dim", args.hidden_dim)),
+            ).to(device)
+            model.load_state_dict(base_payload["model_state"])
+        else:
+            vocab = Vocab.build([f"用户: {r['input']}\\n助手: {r['output']}" for r in rows])
+            model = build_model(
+                vocab_size=len(vocab.stoi),
+                emb_dim=args.emb_dim,
+                hidden_dim=args.hidden_dim,
+            ).to(device)
+
+        if args.resume is not None and args.resume.exists():
+            ckpt = torch.load(args.resume, map_location=device)
+            model.load_state_dict(ckpt["model_state"])
+            start_epoch = int(ckpt.get("epoch", 0)) + 1
+            global_step = int(ckpt.get("step", 0))
+
     dataset = PairDataset(rows, vocab=vocab, seq_len=args.seq_len)
 
     val_size = max(1, int(len(dataset) * args.val_ratio))
@@ -165,24 +295,15 @@ def main():
     train_loader = DataLoader(train_set, batch_size=args.batch_size, shuffle=True)
     val_loader = DataLoader(val_set, batch_size=args.batch_size, shuffle=False)
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = TinyCharLM(
-        vocab_size=len(vocab.stoi),
-        emb_dim=args.emb_dim,
-        hidden_dim=args.hidden_dim,
-        num_layers=1,
-        dropout=0.1,
-    ).to(device)
-    optimizer = AdamW(model.parameters(), lr=args.lr)
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
+    if not trainable_params:
+        raise RuntimeError("No trainable parameters found.")
+    optimizer = AdamW(trainable_params, lr=args.lr)
 
-    start_epoch = 1
-    global_step = 0
     if args.resume is not None and args.resume.exists():
-        ckpt = torch.load(args.resume, map_location=device)
-        model.load_state_dict(ckpt["model_state"])
-        optimizer.load_state_dict(ckpt["optimizer_state"])
-        start_epoch = int(ckpt["epoch"]) + 1
-        global_step = int(ckpt["step"])
+        resume_payload = torch.load(args.resume, map_location=device)
+        if "optimizer_state" in resume_payload:
+            optimizer.load_state_dict(resume_payload["optimizer_state"])
 
     write_header = not args.log_csv.exists()
     with args.log_csv.open("a", encoding="utf-8", newline="") as f:
@@ -252,10 +373,32 @@ def main():
                     )
 
                 if global_step % args.save_every_steps == 0:
-                    ckpt_path = args.checkpoint_dir / f"checkpoint-step{global_step}.pt"
-                    save_checkpoint(
-                        ckpt_path, model, optimizer, epoch, global_step, vocab, args
-                    )
+                    if args.use_lora:
+                        ckpt_path = (
+                            args.checkpoint_dir / f"lora-adapter-step{global_step}.pt"
+                        )
+                        save_lora_adapter(
+                            ckpt_path,
+                            model,
+                            optimizer,
+                            epoch,
+                            global_step,
+                            args,
+                            base_checkpoint=lora_base_checkpoint,
+                        )
+                    else:
+                        ckpt_path = (
+                            args.checkpoint_dir / f"checkpoint-step{global_step}.pt"
+                        )
+                        save_checkpoint(
+                            ckpt_path,
+                            model,
+                            optimizer,
+                            epoch,
+                            global_step,
+                            vocab,
+                            args,
+                        )
 
             train_loss = running_loss / max(batch_count, 1)
             val_loss, val_acc = evaluate(model, val_loader, device, pad_id)
@@ -277,16 +420,42 @@ def main():
             )
             f.flush()
 
-            epoch_ckpt = args.checkpoint_dir / f"checkpoint-epoch{epoch}.pt"
-            save_checkpoint(
-                epoch_ckpt, model, optimizer, epoch, global_step, vocab, args
-            )
+            if args.use_lora:
+                epoch_ckpt = args.checkpoint_dir / f"lora-adapter-epoch{epoch}.pt"
+                save_lora_adapter(
+                    epoch_ckpt,
+                    model,
+                    optimizer,
+                    epoch,
+                    global_step,
+                    args,
+                    base_checkpoint=lora_base_checkpoint,
+                )
+            else:
+                epoch_ckpt = args.checkpoint_dir / f"checkpoint-epoch{epoch}.pt"
+                save_checkpoint(
+                    epoch_ckpt, model, optimizer, epoch, global_step, vocab, args
+                )
             print(
                 f"Epoch {epoch} done. train_loss={train_loss:.4f} val_loss={val_loss:.4f} val_acc={val_acc:.4f}"
             )
 
-    final_ckpt = args.checkpoint_dir / "checkpoint-latest.pt"
-    save_checkpoint(final_ckpt, model, optimizer, args.epochs, global_step, vocab, args)
+    if args.use_lora:
+        final_ckpt = args.checkpoint_dir / "lora-adapter-latest.pt"
+        save_lora_adapter(
+            final_ckpt,
+            model,
+            optimizer,
+            args.epochs,
+            global_step,
+            args,
+            base_checkpoint=lora_base_checkpoint,
+        )
+    else:
+        final_ckpt = args.checkpoint_dir / "checkpoint-latest.pt"
+        save_checkpoint(
+            final_ckpt, model, optimizer, args.epochs, global_step, vocab, args
+        )
     print(f"Training complete. Latest checkpoint: {final_ckpt}")
     print(f"Train log: {args.log_csv}")
 

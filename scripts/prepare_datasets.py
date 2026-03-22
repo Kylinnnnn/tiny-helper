@@ -205,9 +205,25 @@ def build_dpo(progress_every: int = 20000):
     return writer.count
 
 
-def build_lora(progress_every: int = 10000):
+def build_lora(
+    max_lines: int = -1,
+    max_bootstrap_lines: int = 2000,
+    progress_every: int = 10000,
+):
     stage_start = time.time()
     writer = JsonlWriter(PROCESSED_DIR / "lora.jsonl")
+
+    seen = set()
+
+    def write_pair(inp: str, out: str, source: str):
+        key = (inp, out)
+        if key in seen:
+            return False
+        seen.add(key)
+        writer.write({"input": inp, "output": out, "source": source})
+        monitor("lora", writer.count, stage_start, progress_every)
+        return True
+
     for name in ["lora_identity.jsonl", "lora_medical.jsonl"]:
         fp = DATASET_DIR / name
         if not fp.exists():
@@ -216,8 +232,57 @@ def build_lora(progress_every: int = 10000):
             inp = clean_text(item.get("input", ""))
             out = clean_text(item.get("output", ""))
             if inp and out:
-                writer.write({"input": inp, "output": out, "source": name})
-                monitor("lora", writer.count, stage_start, progress_every)
+                write_pair(inp, out, name)
+                if max_lines > 0 and writer.count >= max_lines:
+                    break
+        if max_lines > 0 and writer.count >= max_lines:
+            break
+
+    # If dedicated LoRA files are absent/empty, bootstrap from existing SFT corpora.
+    if writer.count == 0:
+        sft_candidates = [
+            DATASET_DIR / "sft_512.jsonl",
+            DATASET_DIR / "sft_1024.jsonl",
+            DATASET_DIR / "sft_2048.jsonl",
+            DATASET_DIR / "sft_mini_512.jsonl",
+            DATASET_DIR / "BELLE_train_1M_CN" / "train_1M_CN.jsonl",
+        ]
+        boot_count = 0
+        for fp in sft_candidates:
+            if not fp.exists():
+                continue
+            for item in iter_json_lines(fp):
+                if "conversations" in item:
+                    conv = item.get("conversations", [])
+                    if len(conv) >= 2:
+                        inp = clean_text(conv[0].get("content", ""))
+                        out = clean_text(conv[1].get("content", ""))
+                    else:
+                        inp, out = "", ""
+                else:
+                    instruction = clean_text(item.get("instruction", ""))
+                    user_input = clean_text(item.get("input", ""))
+                    out = clean_text(item.get("output", ""))
+                    if instruction or user_input:
+                        inp = (
+                            f"{instruction}\\n{user_input}"
+                            if instruction and user_input
+                            else (instruction or user_input)
+                        )
+                    else:
+                        inp = ""
+                if inp and out:
+                    if write_pair(inp, out, f"bootstrap:{fp.name}"):
+                        boot_count += 1
+                if max_lines > 0 and writer.count >= max_lines:
+                    break
+                if max_bootstrap_lines > 0 and boot_count >= max_bootstrap_lines:
+                    break
+            if max_lines > 0 and writer.count >= max_lines:
+                break
+            if max_bootstrap_lines > 0 and boot_count >= max_bootstrap_lines:
+                break
+
     writer.close()
     return writer.count
 
@@ -369,12 +434,35 @@ def main():
     parser.add_argument("--max-pretrain-hq-lines", type=int, default=-1)
     parser.add_argument("--max-belle-lines", type=int, default=-1)
     parser.add_argument("--max-intent-lines", type=int, default=-1)
+    parser.add_argument("--max-lora-lines", type=int, default=-1)
+    parser.add_argument("--max-lora-bootstrap-lines", type=int, default=2000)
     parser.add_argument("--progress-every", type=int, default=100000)
     parser.add_argument("--processed-dir", type=str, default="dataset/processed")
     parser.add_argument("--tts-target-size", type=int, default=84)
+    parser.add_argument("--allow-limited-overwrite", action="store_true")
     args = parser.parse_args()
 
     PROCESSED_DIR = resolve_output_dir(args.processed_dir)
+
+    is_default_processed = (
+        PROCESSED_DIR.resolve() == (DATASET_DIR / "processed").resolve()
+    )
+    has_limit_flags = any(
+        x > 0
+        for x in [
+            args.max_clue_lines,
+            args.max_pretrain_hq_lines,
+            args.max_belle_lines,
+            args.max_intent_lines,
+            args.max_lora_lines,
+        ]
+    )
+    if is_default_processed and has_limit_flags and (not args.allow_limited_overwrite):
+        raise RuntimeError(
+            "Detected limited sampling flags with default processed dir. "
+            "To avoid overwriting full data, use --processed-dir dataset/processed_smoke "
+            "or pass --allow-limited-overwrite explicitly."
+        )
 
     ensure_dirs()
     write_migration_notes()
@@ -411,7 +499,11 @@ def main():
 
     t0 = time.time()
     print("[stage] lora start")
-    summary["lora"] = build_lora(progress_every=max(1, args.progress_every // 10))
+    summary["lora"] = build_lora(
+        max_lines=args.max_lora_lines,
+        max_bootstrap_lines=args.max_lora_bootstrap_lines,
+        progress_every=max(1, args.progress_every // 10),
+    )
     write_summary(summary_path, summary)
     print(f"[stage] lora done count={summary['lora']} elapsed={time.time() - t0:.1f}s")
 
