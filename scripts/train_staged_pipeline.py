@@ -70,7 +70,9 @@ def main():
     parser = argparse.ArgumentParser(
         description="Three-stage pipeline: pretrain -> sft+intent -> LoRA(tts_structured)."
     )
-    parser.add_argument("--processed-dir", type=Path, default=ROOT / "dataset" / "processed")
+    parser.add_argument(
+        "--processed-dir", type=Path, default=ROOT / "dataset" / "processed"
+    )
     parser.add_argument("--checkpoint-root", type=Path, default=ROOT / "checkpoints")
     parser.add_argument("--log-root", type=Path, default=ROOT / "logs")
 

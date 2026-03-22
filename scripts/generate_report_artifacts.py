@@ -136,8 +136,12 @@ def plot_training_curves(log_map, out_dir: Path):
             continue
         has_any = True
         steps = [x["step"] for x in rows]
-        axes[0].plot(steps, [x["train_loss"] for x in rows], label=name, color=colors[name])
-        axes[1].plot(steps, [x["val_loss"] for x in rows], label=name, color=colors[name])
+        axes[0].plot(
+            steps, [x["train_loss"] for x in rows], label=name, color=colors[name]
+        )
+        axes[1].plot(
+            steps, [x["val_loss"] for x in rows], label=name, color=colors[name]
+        )
         axes[2].plot(steps, [x["acc"] for x in rows], label=name, color=colors[name])
 
     axes[0].set_title("Train Loss vs Step")
@@ -215,7 +219,9 @@ def main():
     parser = argparse.ArgumentParser(
         description="Generate report artifacts: metrics summary + plots + parameter quantization."
     )
-    parser.add_argument("--processed-dir", type=Path, default=ROOT / "dataset" / "processed")
+    parser.add_argument(
+        "--processed-dir", type=Path, default=ROOT / "dataset" / "processed"
+    )
     parser.add_argument("--checkpoint-root", type=Path, default=ROOT / "checkpoints")
     parser.add_argument("--log-root", type=Path, default=ROOT / "logs")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "logs" / "report")
@@ -226,7 +232,9 @@ def main():
 
     logs = {
         "stage1_pretrain": load_train_log(args.log_root / "train_stage1_pretrain.csv"),
-        "stage2_sft_intent": load_train_log(args.log_root / "train_stage2_sft_intent.csv"),
+        "stage2_sft_intent": load_train_log(
+            args.log_root / "train_stage2_sft_intent.csv"
+        ),
         "stage3_tts_lora": load_train_log(args.log_root / "train_stage3_tts_lora.csv"),
     }
 
@@ -239,11 +247,15 @@ def main():
     stage2_ckpt = args.checkpoint_root / "stage2_sft_intent" / "checkpoint-latest.pt"
     stage3_adapter = args.checkpoint_root / "stage3_tts_lora" / "lora-adapter-latest.pt"
 
-    base_params_stage2 = count_base_params(stage2_ckpt) if stage2_ckpt.exists() else None
+    base_params_stage2 = (
+        count_base_params(stage2_ckpt) if stage2_ckpt.exists() else None
+    )
     lora_params = count_lora_params(stage3_adapter)
 
     param_summary = {
-        "stage1_base_params": count_base_params(stage1_ckpt) if stage1_ckpt.exists() else None,
+        "stage1_base_params": count_base_params(stage1_ckpt)
+        if stage1_ckpt.exists()
+        else None,
         "stage2_base_params": base_params_stage2,
         "stage3_lora_params": lora_params,
         "lora_to_stage2_ratio": round(lora_params / base_params_stage2, 6)
@@ -280,7 +292,9 @@ def main():
     }
 
     out_json = args.output_dir / "metrics_summary.json"
-    out_json.write_text(json.dumps(final_report, ensure_ascii=False, indent=2), encoding="utf-8")
+    out_json.write_text(
+        json.dumps(final_report, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
 
     md_lines = [
         "# Tiny-Helper Report Metrics",

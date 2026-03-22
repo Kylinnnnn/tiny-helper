@@ -273,7 +273,9 @@ def main():
             ).to(device)
             model.load_state_dict(base_payload["model_state"])
         else:
-            vocab = Vocab.build([f"用户: {r['input']}\\n助手: {r['output']}" for r in rows])
+            vocab = Vocab.build(
+                [f"用户: {r['input']}\\n助手: {r['output']}" for r in rows]
+            )
             model = build_model(
                 vocab_size=len(vocab.stoi),
                 emb_dim=args.emb_dim,
