@@ -1,6 +1,8 @@
 ﻿#!/bin/bash
 set -e
 DATASET_PATH="$(pwd)/dataset"
+CHECKPOINTS_PATH="$(pwd)/checkpoints"
+LOGS_PATH="$(pwd)/logs"
 CONTAINER_NAME="tiny-helper"
 IMAGE_NAME="tiny-helper"
 
@@ -23,7 +25,8 @@ function menu() {
                 exit 0
             fi
         fi
-        docker run -it --name $CONTAINER_NAME -v "$DATASET_PATH:/app/dataset" $IMAGE_NAME /bin/bash
+        docker run -d --name $CONTAINER_NAME -v "$DATASET_PATH:/app/dataset" -v "$CHECKPOINTS_PATH:/app/checkpoints" -v "$LOGS_PATH:/app/logs" $IMAGE_NAME
+        docker exec -it $CONTAINER_NAME /bin/bash
         exit 0
     fi
     echo "3. Enter existing container"
