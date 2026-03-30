@@ -1,11 +1,14 @@
 import argparse
-import subprocess
 import sys
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PY = sys.executable
+THIS_DIR = Path(__file__).resolve().parent
+if str(THIS_DIR) not in sys.path:
+    sys.path.insert(0, str(THIS_DIR))
+
+import train_core as shared
 
 
 def resolve_path(path_like: str) -> Path:
@@ -13,22 +16,72 @@ def resolve_path(path_like: str) -> Path:
     return p if p.is_absolute() else (ROOT / p)
 
 
-def run_cmd(cmd):
-    print("[RUN] " + " ".join(str(x) for x in cmd))
-    proc = subprocess.Popen(
-        cmd,
-        cwd=ROOT,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    )
-    assert proc.stdout is not None
-    for line in proc.stdout:
-        print(line.rstrip())
-    proc.wait()
-    if proc.returncode != 0:
-        raise RuntimeError(f"Command failed: exit={proc.returncode}")
+def build_forward_args(
+    args,
+    base_checkpoint: Path,
+    data_path: Path,
+    checkpoint_dir: Path,
+    log_csv: Path,
+):
+    return [
+        "--use-lora",
+        "--lora-base-checkpoint",
+        str(base_checkpoint),
+        "--data",
+        str(data_path),
+        "--max-rows",
+        str(args.max_rows),
+        "--epochs",
+        str(args.epochs),
+        "--batch-size",
+        str(args.batch_size),
+        "--seq-len",
+        str(args.seq_len),
+        "--num-workers",
+        str(args.num_workers),
+        "--prefetch-factor",
+        str(args.prefetch_factor),
+        "--precision",
+        str(args.precision),
+        "--overlong-policy",
+        str(args.overlong_policy),
+        "--save-every-steps",
+        str(args.save_every_steps),
+        "--log-every-steps",
+        str(args.log_every_steps),
+        "--hidden-size",
+        str(args.hidden_size),
+        "--num-layers",
+        str(args.num_layers),
+        "--num-heads",
+        str(args.num_heads),
+        "--num-kv-heads",
+        str(args.num_kv_heads),
+        "--max-position-embeddings",
+        str(args.max_position_embeddings),
+        "--checkpoint-dir",
+        str(checkpoint_dir),
+        "--log-csv",
+        str(log_csv),
+    ]
+
+
+def run_train_in_process(forward_args):
+    try:
+        from train_legacy import build_model_legacy_strict
+    except Exception as e:
+        raise RuntimeError(
+            "Failed to import legacy model builder for stage1 checkpoint compatibility."
+        ) from e
+
+    old_argv = sys.argv[:]
+    try:
+        # Keep strict legacy model mapping, but avoid subprocess hopping.
+        shared.build_model = build_model_legacy_strict
+        sys.argv = ["train_core.py", *forward_args]
+        shared.main()
+    finally:
+        sys.argv = old_argv
 
 
 def main():
@@ -93,55 +146,19 @@ def main():
     if not data_path.exists():
         raise RuntimeError(f"dataset not found: {data_path}")
 
-    cmd = [
-        PY,
-        "scripts/train_legacy.py",
-        "--use-lora",
-        "--lora-base-checkpoint",
-        str(base_checkpoint),
-        "--data",
-        str(data_path),
-        "--max-rows",
-        str(args.max_rows),
-        "--epochs",
-        str(args.epochs),
-        "--batch-size",
-        str(args.batch_size),
-        "--seq-len",
-        str(args.seq_len),
-        "--num-workers",
-        str(args.num_workers),
-        "--prefetch-factor",
-        str(args.prefetch_factor),
-        "--precision",
-        str(args.precision),
-        "--overlong-policy",
-        str(args.overlong_policy),
-        "--save-every-steps",
-        str(args.save_every_steps),
-        "--log-every-steps",
-        str(args.log_every_steps),
-        "--hidden-size",
-        str(args.hidden_size),
-        "--num-layers",
-        str(args.num_layers),
-        "--num-heads",
-        str(args.num_heads),
-        "--num-kv-heads",
-        str(args.num_kv_heads),
-        "--max-position-embeddings",
-        str(args.max_position_embeddings),
-        "--checkpoint-dir",
-        str(checkpoint_dir),
-        "--log-csv",
-        str(log_csv),
-    ]
+    forward_args = build_forward_args(
+        args=args,
+        base_checkpoint=base_checkpoint,
+        data_path=data_path,
+        checkpoint_dir=checkpoint_dir,
+        log_csv=log_csv,
+    )
 
     if args.dry_run:
-        print("[dry-run] " + " ".join(cmd))
+        print("[dry-run] train_core.py " + " ".join(forward_args))
         return
 
-    run_cmd(cmd)
+    run_train_in_process(forward_args)
     print("Stage1 direct LoRA training complete.")
     print(f"Adapter: {checkpoint_dir / 'lora-adapter-latest.pt'}")
     print(f"Log: {log_csv}")

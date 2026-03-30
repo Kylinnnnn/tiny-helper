@@ -1,6 +1,7 @@
 import argparse
 import json
 import random
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -12,13 +13,15 @@ THIS_DIR = Path(__file__).resolve().parent
 if str(THIS_DIR) not in sys.path:
     sys.path.insert(0, str(THIS_DIR))
 
-from chat_tts import run_once as chat_run_once
-
 
 @dataclass
 class ChatCase:
     prompt: str
     expected_keywords: List[str]
+
+
+ACTION_KEYS = ["action", "class", "intent", "type"]
+TEXT_KEYS = ["text", "content", "message", "value"]
 
 
 def normalize_action(action: str) -> str:
@@ -27,6 +30,60 @@ def normalize_action(action: str) -> str:
 
 def normalize_text(text: str) -> str:
     return " ".join(str(text or "").strip().split())
+
+
+def extract_json_obj(raw_text: str):
+    text = str(raw_text or "").strip()
+    if not text:
+        return None
+
+    try:
+        obj = json.loads(text)
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        pass
+
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+
+    candidate = text[start : end + 1]
+    try:
+        obj = json.loads(candidate)
+    except Exception:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def parse_action_text(raw_text: str, default_action: str) -> Dict[str, str]:
+    obj = extract_json_obj(raw_text)
+    if isinstance(obj, dict):
+        action = ""
+        for key in ACTION_KEYS:
+            value = obj.get(key)
+            if isinstance(value, str) and value.strip():
+                action = normalize_action(value)
+                break
+
+        text = ""
+        for key in TEXT_KEYS:
+            value = obj.get(key)
+            if isinstance(value, str) and value.strip():
+                text = normalize_text(value)
+                break
+
+        if action and text:
+            return {"action": action, "text": text}
+        if text:
+            return {"action": normalize_action(default_action), "text": text}
+
+    clean_text = normalize_text(raw_text)
+    clean_text = re.sub(r"^助手\s*[:：]\s*", "", clean_text)
+    return {
+        "action": normalize_action(default_action),
+        "text": clean_text,
+    }
 
 
 def repeated_char_penalty(text: str) -> float:
@@ -159,14 +216,18 @@ def infer_one(
     do_sample: bool,
     default_action: str,
 ) -> Tuple[Dict[str, str], str]:
-    out, raw = chat_run_once(
-        user_text=user_text,
-        runner=runner,
+    result = runner(
+        user_text,
         max_new_tokens=max_new_tokens,
         temperature=temperature,
         do_sample=do_sample,
-        default_action=default_action,
     )
+    raw = str(result.get("text", "")).strip()
+    out = parse_action_text(raw, default_action=default_action)
+    if not out.get("text"):
+        out["text"] = normalize_text(user_text)
+    if not out.get("action"):
+        out["action"] = normalize_action(default_action)
     out = {
         "action": normalize_action(out.get("action", "")),
         "text": normalize_text(out.get("text", "")),
