@@ -51,7 +51,7 @@ def contains_json_leak(text: str) -> bool:
     t = normalize_text(text)
     if not t:
         return False
-    if "{\"action\"" in t or "\"action\":" in t:
+    if '{"action"' in t or '"action":' in t:
         return True
     if t.startswith("{") and t.endswith("}"):
         return True
@@ -225,7 +225,8 @@ def evaluate_chat_capability(
             sum(1 for x in totals if x >= 0.6) / max(len(totals), 1), 4
         ),
         "avg_scores": {
-            name: round(metric_sums[name] / max(len(rows), 1), 4) for name in metric_names
+            name: round(metric_sums[name] / max(len(rows), 1), 4)
+            for name in metric_names
         },
     }
 
@@ -362,7 +363,9 @@ def load_runner(checkpoint: Path, lora_adapter: Path | None):
     if not checkpoint.exists():
         raise RuntimeError(f"checkpoint not found: {checkpoint}")
 
-    adapter = lora_adapter if (lora_adapter is not None and lora_adapter.exists()) else None
+    adapter = (
+        lora_adapter if (lora_adapter is not None and lora_adapter.exists()) else None
+    )
     return build_runner(checkpoint=checkpoint, lora_adapter=adapter, verbose=False)
 
 
@@ -432,7 +435,9 @@ def main():
     }
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(final, ensure_ascii=False, indent=2), encoding="utf-8")
+    args.output.write_text(
+        json.dumps(final, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
 
     print("=== Chat Evaluation ===")
     print(json.dumps(chat_report["summary"], ensure_ascii=False))
@@ -444,21 +449,31 @@ def main():
     if n > 0:
         print("=== Sample Chat Cases ===")
         for item in chat_report["cases"][:n]:
-            print(json.dumps({
-                "prompt": item["prompt"],
-                "pred_action": item["pred_action"],
-                "answer": item["answer"],
-                "score": item["score"],
-            }, ensure_ascii=False))
+            print(
+                json.dumps(
+                    {
+                        "prompt": item["prompt"],
+                        "pred_action": item["pred_action"],
+                        "answer": item["answer"],
+                        "score": item["score"],
+                    },
+                    ensure_ascii=False,
+                )
+            )
 
         print("=== Sample Intent Cases ===")
         for item in intent_report["cases"][:n]:
-            print(json.dumps({
-                "text": item["text"],
-                "label": item["label"],
-                "pred": item["pred"],
-                "correct": item["correct"],
-            }, ensure_ascii=False))
+            print(
+                json.dumps(
+                    {
+                        "text": item["text"],
+                        "label": item["label"],
+                        "pred": item["pred"],
+                        "correct": item["correct"],
+                    },
+                    ensure_ascii=False,
+                )
+            )
 
 
 if __name__ == "__main__":
